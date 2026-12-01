@@ -12,6 +12,7 @@
 
     <!-- 顶栏：股票切换 -->
     <HorizontalScrollView
+        android:id="@+id/tabScroll"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:scrollbars="none">

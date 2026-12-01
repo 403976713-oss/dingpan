@@ -46,6 +46,8 @@ public class MainActivity extends Activity {
     private boolean bound = false;
 
     private LinearLayout tabBar, paramList;
+    private HorizontalScrollView tabScroll;
+    private android.view.GestureDetector swipeDetector;
     private TextView txtName, txtPrice, txtChg, txtDay, txtRes, txtResP, txtSup, txtSupP,
             txtMid, txtNote, txtKlineInfo, txtStatus;
     private Button btnRefresh, btnDay, btnWeek, btnMonth, btnAll, btnSettings;
@@ -107,6 +109,7 @@ public class MainActivity extends Activity {
         stocks = store.stocks();
         if (stocks.isEmpty()) stocks = new ArrayList<>();
         findViews();
+        setupSwipe();
         buildTabs();
         buildRows();
         setupControls();
@@ -137,6 +140,7 @@ public class MainActivity extends Activity {
 
     private void findViews() {
         tabBar = findViewById(R.id.tabBar);
+        tabScroll = findViewById(R.id.tabScroll);
         paramList = findViewById(R.id.paramList);
         scroll = findViewById(R.id.scroll);
         txtName = findViewById(R.id.txtName);
@@ -162,6 +166,111 @@ public class MainActivity extends Activity {
         tglAlert = findViewById(R.id.tglAlert);
     }
 
+    /**
+     * 左右滑动切换股票：在 Activity 层用 GestureDetector 识别水平位移。
+     * 只有「水平位移明显大于垂直位移」才当成切票手势，避免与参数表的垂直滚动、
+     * 顶部 tab 的横向滚动控件冲突；慢滑（fling 速度不够）也按位移量兜底判断。
+     */
+    private void setupSwipe() {
+        swipeDetector = new GestureDetector(this, new GestureDetector.SimpleOnGestureListener() {
+            @Override public boolean onDown(MotionEvent e) { return true; }
+
+            @Override public boolean onFling(MotionEvent e1, MotionEvent e2,
+                                             float velocityX, float velocityY) {
+                if (e1 == null || e2 == null) return false;
+                // 起点在 tab 栏内的滑动交给 tab 栏自己处理，不当成切票
+                if (downInView(e1, tabScroll)) return false;
+                float dx = e2.getX() - e1.getX();
+                float dy = e2.getY() - e1.getY();
+                boolean done = trySwipeStock(dx, dy);
+                if (done) swipeHandledByFling = true;
+                return done;
+            }
+        });
+    }
+
+    /** 依据位移判断左右滑并切票；返回 true 表示已消费为切票手势 */
+    private boolean trySwipeStock(float dx, float dy) {
+        int minDist = dp(60);
+        if (Math.abs(dx) < minDist) return false;              // 位移太小不算
+        if (Math.abs(dx) < Math.abs(dy) * 1.5f) return false;  // 斜向/纵向滑动不切票
+        if (stocks.size() < 2) return false;                   // 只有一只或不进场
+        if (dx < 0) switchStock(1);                            // 左滑 → 下一只
+        else switchStock(-1);                                  // 右滑 → 上一只
+        return true;
+    }
+
+    /**
+     * 用按下/抬起的原始位移兜底：部分机型慢速滑动 fling 不触发，
+     * 这里在 ACTION_UP 时再判断一次（与 onFling 用同一个位移阈值，不会重复切票，
+     * 因为切票后 current 变了但起止点是固定的，onFling 与 UP 至多命中一次）。
+     */
+    private float swipeDownX = -1, swipeDownY = -1;
+    private boolean swipeHandledByFling = false;
+    private boolean swipeDownInTab = false;
+
+    /** 触摸起点是否落在某个 View 内（用屏幕坐标，避免滚动容器坐标换算） */
+    private boolean downInView(MotionEvent ev, View v) {
+        if (v == null) return false;
+        int[] loc = new int[2];
+        v.getLocationOnScreen(loc);
+        float x = ev.getRawX(), y = ev.getRawY();
+        return x >= loc[0] && x <= loc[0] + v.getWidth()
+                && y >= loc[1] && y <= loc[1] + v.getHeight();
+    }
+
+    @Override
+    public boolean dispatchTouchEvent(MotionEvent ev) {
+        int a = ev.getActionMasked();
+        if (a == MotionEvent.ACTION_DOWN) {
+            swipeDownX = ev.getX();
+            swipeDownY = ev.getY();
+            swipeHandledByFling = false;
+            // tab 栏是横向滚动控件，从它开始的滑动交给它自己处理，不当成切票
+            swipeDownInTab = downInView(ev, tabScroll);
+        }
+        if (swipeDetector != null) swipeDetector.onTouchEvent(ev);
+        if (a == MotionEvent.ACTION_UP && swipeDownX >= 0 && !swipeHandledByFling
+                && !swipeDownInTab) {
+            if (trySwipeStock(ev.getX() - swipeDownX, ev.getY() - swipeDownY)) {
+                swipeHandledByFling = true;
+            }
+        }
+        return super.dispatchTouchEvent(ev);
+    }
+
+    /** delta=+1 下一只，-1 上一只，首尾循环 */
+    private void switchStock(int delta) {
+        if (stocks.size() < 2) return;
+        int next = current + delta;
+        if (next < 0) next = stocks.size() - 1;
+        if (next >= stocks.size()) next = 0;
+        selectStock(next);
+    }
+
+    /** 统一的选股入口：点击 tab 或滑动都走这里 */
+    private void selectStock(int idx) {
+        if (idx < 0 || idx >= stocks.size() || idx == current) return;
+        current = idx;
+        refreshSnapshot();
+        buildTabs();
+        render();
+        scrollTabIntoView(idx);
+    }
+
+    /** 把选中的 tab 滚动到可见区域 */
+    private void scrollTabIntoView(int idx) {
+        if (tabScroll == null || tabBar == null) return;
+        View v = tabBar.getChildAt(idx);
+        if (v == null) return;
+        int left = v.getLeft();
+        int right = v.getRight();
+        int sLeft = tabScroll.getScrollX();
+        int sRight = sLeft + tabScroll.getWidth();
+        if (left < sLeft) tabScroll.scrollTo(left, 0);
+        else if (right > sRight) tabScroll.scrollTo(right - tabScroll.getWidth(), 0);
+    }
+
     /** 顶部股票切换按钮 */
     private void buildTabs() {
         tabBar.removeAllViews();
@@ -185,12 +294,7 @@ public class MainActivity extends Activity {
             styleTab(b, i == current);
             // 参数行对所有股票都一样，切换时无需重建行（重建会导致表格闪一下空白）；
             // 直接从服务读最新快照渲染，保证切过去立刻显示已有参数
-            b.setOnClickListener(v -> {
-                current = idx;
-                refreshSnapshot();
-                buildTabs();
-                render();
-            });
+            b.setOnClickListener(v -> selectStock(idx));
             tabBar.addView(b);
         }
     }
