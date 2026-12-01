@@ -384,7 +384,25 @@ public class WatchService extends Service {
                 .setContentText(text)
                 .setContentIntent(pi)
                 .setOngoing(true);
+        // 显式设置彩色大图标：MIUI/HyperOS 对前台服务通知默认用缓存的桌面图标，
+        // 覆盖安装后旧图标（蓝线）不会刷新；提供 largeIcon 后系统会优先显示它。
+        try {
+            android.graphics.drawable.Drawable d = getDrawable(R.drawable.ic_launcher_red);
+            if (d != null) {
+                int size = dp(96);
+                android.graphics.Bitmap bm = android.graphics.Bitmap.createBitmap(
+                        size, size, android.graphics.Bitmap.Config.ARGB_8888);
+                android.graphics.Canvas cv = new android.graphics.Canvas(bm);
+                d.setBounds(0, 0, size, size);
+                d.draw(cv);
+                b.setLargeIcon(bm);
+            }
+        } catch (Throwable ignored) {}
         return b.build();
+    }
+
+    private int dp(int v) {
+        return Math.round(v * getResources().getDisplayMetrics().density);
     }
 
     private void updateNotify() {
