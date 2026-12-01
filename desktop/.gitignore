@@ -1,0 +1,10 @@
+# 运行环境
+.venv/
+__pycache__/
+*.pyc
+
+# 运行时数据：K线缓存、搜索缓存、日志、开发截图
+data/
+
+# 本地推送辅助脚本（代理不通 github.com 时经 api.github.com 推送用，不随仓库发布）
+tools/_push_via_api.py

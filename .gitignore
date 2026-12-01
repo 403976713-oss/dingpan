@@ -1,22 +1,16 @@
-# ===== 敏感凭据（绝不提交） =====
+# 运行时数据：K线缓存、搜索缓存、日志、开发截图
+data/
+__pycache__/
+*.pyc
+
+# Android 构建产物与本地签名（子目录内的 .gitignore 也有）
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+android/keystore.properties
 *.jks
-*.keystore
-keystore.properties
-local.properties
 
-# ===== 构建产物 =====
-build/
-.gradle/
-*.apk
-
-# ===== 编译日志（临时调试产物） =====
-*.log
-
-# ===== 本地验证脚本产物（非应用代码） =====
-verify/
-verify_bars.json
-
-# ===== IDE / 系统 =====
-.idea/
-*.iml
-.DS_Store
+# 本地推送辅助脚本（代理不通 github.com 时经 api.github.com 推送用）
+tools/_push_via_api.py
+tools/_merge_push.py

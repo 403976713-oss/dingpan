@@ -1,0 +1,22 @@
+# ===== 敏感凭据（绝不提交） =====
+*.jks
+*.keystore
+keystore.properties
+local.properties
+
+# ===== 构建产物 =====
+build/
+.gradle/
+*.apk
+
+# ===== 编译日志（临时调试产物） =====
+*.log
+
+# ===== 本地验证脚本产物（非应用代码） =====
+verify/
+verify_bars.json
+
+# ===== IDE / 系统 =====
+.idea/
+*.iml
+.DS_Store
