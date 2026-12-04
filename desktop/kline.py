@@ -238,13 +238,13 @@ def save_cache(tcode, bars):
         return False
 
 
-def cache_fresh(c, now=None):
-    """缓存里是不是**全部定型K 都已拿到**：拉取时刻晚于最近一次换日定型点。
+def cache_fresh(c, now=None, market="us"):
+    """缓存里是不是**全部定型K 都已拿到**：拉取时刻晚于最近一次收盘定型点。
 
-    23/5 制（2026-12-06 上线）：日K在美东 20:00 收盘换日时定型（北京
-    08:00–09:00 随夏令时浮动，见 us_session）；换日后拉过一次，缓存就有
-    全部定型K —— 正在跑的那根由 params.drop_running 剔除，不影响参数。
-    上线前定型点是美东 16:00（收盘竞价），us_session 统一折算。
+    2026-12-04 用户定调（三市场常规盘中时段，见 us_session）：日K在各市场
+    收盘时定型 —— A股北京 15:00、港股 16:00、美股美东 16:00（北京夏令
+    04:00 / 冬令 05:00）。收盘后拉过一次，缓存就有全部定型K —— 正在跑的
+    那根由 params.drop_running 剔除，不影响参数。
     """
     try:
         up = datetime.datetime.strptime(
@@ -252,22 +252,24 @@ def cache_fresh(c, now=None):
     except (TypeError, ValueError):
         return False
     import us_session
-    return up >= us_session.last_bar_close(now)
+    return up >= us_session.last_bar_close(now, market)
 
 
 def daily(tcode, force=False, timeout=12, max_bars=MAX_BARS):
-    """日K 统一入口：换日后拉过就用缓存，否则联网整段回溯。
+    """日K 统一入口：收盘定型后拉过就用缓存，否则联网整段回溯。
 
     返回 (ok, bars, err, src)；src ∈ {"cache", "net"}。
 
-    为什么按「换日」缓存（23/5 口径，2026-11-26 定）：旧口径按北京日期判
-    「今天拉过没有」，但一个北京日横跨两个美东交易日——北京午夜到清晨那段
-    盘中K还没定型就当「新鲜」，换日后的定型K反而一整天不重拉。改成「晚于
-    最近一次换日定型点」后，定型K一出现就重拉、拉一次管到下次换日。
+    按「收盘定型点」缓存（2026-12-04 三市场常规盘中口径）：旧口径按北京日期
+    判「今天拉过没有」，美股一个北京日横跨两个美东交易日，北京午夜到清晨
+    那段盘中K还没定型就当「新鲜」，定型后的K反而一整天不重拉。改成「晚于
+    最近一次收盘定型点」后，定型K一出现就重拉、拉一次管到下次收盘。
     """
+    import us_session
+    mkt = us_session.market_of(tcode)
     if not force:
         c = load_cache(tcode)
-        if c and cache_fresh(c):
+        if c and cache_fresh(c, market=mkt):
             return True, c["bars"], "", "cache"
     ok, bars, err, _pages = backfill(tcode, max_bars=max_bars, timeout=timeout)
     if ok:
