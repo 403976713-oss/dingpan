@@ -1,32 +1,56 @@
 # -*- coding: utf-8 -*-
-"""纳斯达克 23/5 交易时段时钟（2026-12-06 上线，SEC 已批）。
+"""三市场交易时段时钟（2026-12-04 用户定调：美股回归传统常规时段）。
 
-规则（美东时间，纳斯达克官网 2026-11 公示）：
-  · 交易周：周日 21:00 → 周五 20:00
-  · 每日 20:00–21:00 休市：系统维护/清算/公司行为处理，并**完成交易日切换**
-  · 21:00–午夜的成交计入**次日**交易日
-  → 交易日 D 的会话窗 = [D-1 21:00, D 20:00)（D 为周一~周五）
-  → 日K在 20:00 换日时定型（官方收盘价仍由 16:00 收盘竞价决定，但
-    16:00–20:00 的成交仍可能改高低价，故定型点取 20:00）
-  · 上线前（< 2026-12-06）维持旧制：会话窗 = [D 4:00, D 16:00)（盘前起
-    有成交、收盘竞价定型）—— 新旧制度并存 10 天，参数口径不能跳到错的一侧。
+只认**盘中**——盘前 / 盘后 / 夜盘没有日K，不参与参数计算。三地盘中时段：
 
-时间口径：入参/返回全是**北京本地时间**（naive datetime/date，与 app 一致），
-内部经 UTC 换算美东。美东夏令时（3 月第二个周日 2:00 – 11 月第一个周日 2:00）
-手工推算，不依赖系统时区库——判不出宁可回退旧口径，绝不瞎猜。
+  · A股  sh/sz   北京 09:30–15:00（交易日 = 北京日历日）
+  · 港股  hk      北京 09:30–16:00（交易日 = 北京日历日）
+  · 美股  us      美东 09:30–16:00（交易日 = 美东日历日）
+                    → 北京：夏令 21:30–次日 04:00、冬令 22:30–次日 05:00
+                    夏令：3 月第 2 个周日 07:00 UTC ~ 11 月第 1 个周日 06:00 UTC
 
-供 params.drop_running（剔运行中周期K）与 kline.daily（缓存新鲜度）、
-autofetch（自动拉取判据）共用；一处定义，三处口径必然一致。
+日K定型点 = 各自收盘：A股 15:00、港股 16:00（北京）；美股 16:00 美东。
+2026-11-26 曾按纳斯达克 23/5 新制（美东 20:00 换日）改过口径，**现已按用户
+要求撤销**：新制多出的是夜盘/盘前/盘后，日K仍只反映常规盘中，不能用它定型。
+
+时间口径：入参/返回全是北京本地时间（naive datetime/date，与 app 一致），
+美股内部经 UTC 换算美东；夏令时手工推算，不依赖系统时区库。
+
+供 params.drop_running（剔运行中周期K）、kline.cache_fresh（缓存新鲜度）、
+autofetch.needs_fetch（每日定点重拉）共用——按 market 分派，一处定义三处同口径。
 """
 import datetime
 
-LAUNCH = datetime.date(2026, 12, 6)   # 纳斯达克 23/5 上线日（美东）
-
-# 北京 = UTC+8 固定；美东 = UTC-5（冬令 EST）/ -4（夏令 EDT）
 _BJ_OFFSET = datetime.timedelta(hours=8)
 
+# 各市场盘中时段（美股用美东墙钟，A股/港股用北京墙钟）
+_OPEN = {"cn": datetime.time(9, 30), "hk": datetime.time(9, 30),
+         "us": datetime.time(9, 30)}
+_CLOSE = {"cn": datetime.time(15, 0), "hk": datetime.time(16, 0),
+          "us": datetime.time(16, 0)}
 
-# ---------------------------------------------------------------- 时区换算
+
+def market_of(code):
+    """股票代码 → 市场标识 cn / hk / us。识别不了按美股兜底（最保守）。"""
+    c = str(code or "").strip().lower()
+    if c.startswith("hk"):
+        return "hk"
+    if c.startswith(("sh", "sz")):
+        return "cn"
+    return "us"
+
+
+def norm_market(market):
+    """外部可能传中文/带前缀，归一到 cn/hk/us。"""
+    m = str(market or "").strip().lower()
+    if m.startswith("hk") or "港" in m:
+        return "hk"
+    if m.startswith(("cn", "sh", "sz")) or "a股" in m or "沪" in m or "深" in m:
+        return "cn"
+    return "us"
+
+
+# ---------------------------------------------------------------- 时区换算（美股）
 def _nth_weekday(year, month, weekday, n):
     """某月第 n 个星期 weekday（0=周一…6=周日）。"""
     d = datetime.date(year, month, 1)
@@ -63,82 +87,94 @@ def _et_to_bj(et):
 
 
 def et_date(now=None):
-    """此刻美东的日历日。"""
+    """此刻美东的日历日（美股日K 的日期口径）。"""
     return _to_et(now).date()
 
 
-# ---------------------------------------------------------------- 会话窗
-def _window(d):
-    """交易日 d 的会话窗（美东 naive）。23/5：[d-1 21:00, d 20:00)；
-    上线前：[d 4:00, d 16:00)。"""
-    if d >= LAUNCH:
-        return (datetime.datetime.combine(d - datetime.timedelta(days=1),
-                                          datetime.time(21, 0)),
-                datetime.datetime.combine(d, datetime.time(20, 0)))
-    return (datetime.datetime.combine(d, datetime.time(4, 0)),
-            datetime.datetime.combine(d, datetime.time(16, 0)))
+# ---------------------------------------------------------------- 通用窗口
+def _wall_now(now, market):
+    """该市场墙钟的当前 naive datetime（美股→美东；A股/港股→北京）。"""
+    if now is None:
+        now = datetime.datetime.now()
+    return _to_et(now) if market == "us" else now
 
 
-def _is_biz(d):
+def _biz(d):
     return d.weekday() < 5
 
 
-def session_date(now=None):
-    """正在进行的会话归属哪个交易日；没有会话在跑 → None。
+def _window(d, market):
+    """交易日 d 的盘中墙钟窗 (start, end)。"""
+    return (datetime.datetime.combine(d, _OPEN[market]),
+            datetime.datetime.combine(d, _CLOSE[market]))
 
-    23/5 口径：美东 21:00–午夜的成交计入**次日**——所以此刻 22:00 的会话
-    归属明天。换日窗（20:00–21:00）/ 周末返回 None：最后一根日K已定型。
+
+def _to_bj(wall, market):
+    """该市场墙钟时刻 → 北京 naive（美股需换时区，其余本来就是北京）。"""
+    return _et_to_bj(wall) if market == "us" else wall
+
+
+# ---------------------------------------------------------------- 会话判定
+def session_date(now=None, market="us"):
+    """正在进行的交易日的**该市场墙钟日期**；没有盘中会话 → None。
+
+    美股按美东日历日（日K 日期口径），A股/港股按北京日历日。
+    盘前 / 盘后 / 夜盘 / 周末一律返回 None（没有日K在跑）。
     """
-    net = _to_et(now)
-    for k in (-1, 0, 1, 2):
-        d = net.date() + datetime.timedelta(days=k)
-        if not _is_biz(d):
-            continue
-        s, e = _window(d)
-        if s <= net < e:
-            return d
-    return None
+    m = norm_market(market)
+    wall = _wall_now(now, m)
+    d = wall.date()
+    if not _biz(d):
+        return None
+    s, e = _window(d, m)
+    return d if s <= wall < e else None
 
 
-def next_session_date(now=None):
-    """下一场会话归属的交易日（含正在进行的这场）。"""
-    cur = session_date(now)
+def next_session_date(now=None, market="us"):
+    """下一场尚未开始的交易日的该市场墙钟日期（含正在进行的这场）。"""
+    m = norm_market(market)
+    cur = session_date(now, m)
     if cur:
         return cur
-    net = _to_et(now)
-    for k in range(0, 7):
-        d = net.date() + datetime.timedelta(days=k)
-        if not _is_biz(d):
+    wall = _wall_now(now, m)
+    for k in range(0, 8):
+        d = wall.date() + datetime.timedelta(days=k)
+        if not _biz(d):
             continue
-        s, _e = _window(d)
-        if net < s:
+        s, _e = _window(d, m)
+        if wall < s:
             return d
     return None
 
 
-def anchor_date(now=None):
+def anchor_date(now=None, market="us"):
     """「还在跑 / 即将跑」的交易日 = 剔运行中周期K 的锚点。
 
-    有会话在跑 → 会话归属日（剔那根）；换日窗/周末 → 下一会话日
-    （日K剔不到东西，但周K/月K要继续剔没走完的周期）。
+    盘中 → 会话日；盘后/周末 → 下一会话日（日K剔不到，但周K/月K要继续剔
+    没走完的周期）。
     """
-    return session_date(now) or next_session_date(now)
+    return session_date(now, market) or next_session_date(now, market)
 
 
-def is_open(now=None):
-    return session_date(now) is not None
+def is_open(now=None, market="us"):
+    return session_date(now, market) is not None
 
 
-def last_bar_close(now=None):
-    """最近一次「日K定型」时刻（北京 naive）——23/5 = 美东 20:00 收盘换日；
-    上线前 = 16:00 收盘竞价。缓存/拉取新旧都拿它当分界。"""
-    net = _to_et(now)
-    for k in range(0, 5):
-        d = net.date() - datetime.timedelta(days=k)
-        if not _is_biz(d):
+def last_bar_close(now=None, market="us"):
+    """最近一次「日K定型」时刻（北京 naive）—— 缓存/自动拉取的分界点。
+
+    A股 = 最近交易日 15:00、港股 = 16:00（北京）；美股 = 最近交易日
+    16:00 美东（北京夏令 04:00 / 冬令 05:00）。
+    """
+    m = norm_market(market)
+    wall = _wall_now(now, m)
+    for k in range(0, 7):
+        d = wall.date() - datetime.timedelta(days=k)
+        if not _biz(d):
             continue
-        _s, e = _window(d)
-        if e <= net:
-            return _et_to_bj(e)
-    # 理论上到不了（往前 5 天必有交易日）：退化成 24 小时前，宁旧勿错
-    return datetime.datetime.now() - datetime.timedelta(days=1)
+        _s, e = _window(d, m)
+        if e <= wall:
+            return _to_bj(e, m)
+    # 退化：24 小时前，宁旧勿错（理论上到不了）
+    base = now if now is not None else datetime.datetime.now()
+    return base - datetime.timedelta(days=1)
