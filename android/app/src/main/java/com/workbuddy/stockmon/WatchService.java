@@ -209,8 +209,9 @@ public class WatchService extends Service {
             Object[] r = klineRepo.daily(s.code, force, 12000);
             if (Boolean.TRUE.equals(r[0])) {
                 @SuppressWarnings("unchecked") List<Bar> bars = (List<Bar>) r[1];
-                String anchor = UsSession.anchorDate();
-                boolean dayOpen = UsSession.isOpen();
+                int mkt = UsSession.marketIdx(s.code);
+                String anchor = UsSession.anchorDate(mkt);
+                boolean dayOpen = UsSession.isOpen(mkt);
                 ParamCalc.Snap snap = ParamCalc.computeAll(bars, anchor, dayOpen);
                 snap.src = (String) r[3];
                 snap.stamp = System.currentTimeMillis();
@@ -236,7 +237,7 @@ public class WatchService extends Service {
         synchronized (LOCK) {
             for (ConfigStore.Stock s : store.stocks()) {
                 String pt = pullAt.get(s.code);
-                String close = UsSession.lastBarClose();
+                String close = UsSession.lastBarClose(UsSession.marketIdx(s.code));
                 if (pt == null || pt.length() < 19 || pt.compareTo(close) < 0) { need = true; break; }
             }
         }
@@ -384,7 +385,25 @@ public class WatchService extends Service {
                 .setContentText(text)
                 .setContentIntent(pi)
                 .setOngoing(true);
+        // 显式设置彩色大图标：MIUI/HyperOS 对前台服务通知默认用缓存的桌面图标，
+        // 覆盖安装后旧图标（蓝线）不会刷新；提供 largeIcon 后系统会优先显示它。
+        try {
+            android.graphics.drawable.Drawable d = getDrawable(R.drawable.ic_launcher_red);
+            if (d != null) {
+                int size = dp(96);
+                android.graphics.Bitmap bm = android.graphics.Bitmap.createBitmap(
+                        size, size, android.graphics.Bitmap.Config.ARGB_8888);
+                android.graphics.Canvas cv = new android.graphics.Canvas(bm);
+                d.setBounds(0, 0, size, size);
+                d.draw(cv);
+                b.setLargeIcon(bm);
+            }
+        } catch (Throwable ignored) {}
         return b.build();
+    }
+
+    private int dp(int v) {
+        return Math.round(v * getResources().getDisplayMetrics().density);
     }
 
     private void updateNotify() {
