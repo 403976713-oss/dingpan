@@ -19,8 +19,8 @@ android {
         applicationId "com.workbuddy.stockmon"
         minSdk 24
         targetSdk 33
-        versionCode 11
-        versionName "1.1"
+        versionCode 13
+        versionName "0.13"
     }
 
     signingConfigs {
