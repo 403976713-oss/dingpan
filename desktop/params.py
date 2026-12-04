@@ -24,10 +24,10 @@
 所有输出按同花顺 ROUND(x*100)/100 保留 2 位小数。
 
 **正在走的那根周期K不参与计算**（用户规定）：定型前不算，定型后立刻算。
-23/5 制（2026-12-06 上线）下日K在美东 20:00 换日时定型，会话归属日按
-「21:00–午夜成交计入次日」推（见 us_session）——北京午夜后的盘中K照样剔、
-换日窗一过定型K立刻进参数。周K/月K 同理 —— 周期没走完一直用上一根走完的。
-见 drop_running()。
+2026-12-04 用户定调：美股回归传统常规时段（美东 9:30–16:00），A股
+9:30–15:00、港股 9:30–16:00（均为北京时间）；盘前/盘后/夜盘没有日K，
+不参与。日K在各市场收盘时定型，周K/月K 没走完一直用上一根走完的。
+三市场时段统一由 us_session 按 market 分派，见 drop_running()。
 """
 import datetime
 import math
@@ -112,16 +112,17 @@ def covers(d, period, today):
     return dt == td
 
 
-def drop_running(series, period, today=None, now=None):
+def drop_running(series, period, today=None, now=None, market="us"):
     """去掉最后一根「还在跑」的周期K，返回新列表。
 
     today 钉住「会话归属日」（测试/旧口径用）：覆盖 today 的那根剔掉。
-    today=None 按 23/5 时钟实时判定（us_session，now 可注入测试）：
-      · 日K —— 只剔**会话还在跑**的那根：21:00–午夜成交计入次日，会话
-        归属日的那根从北京上午就开始跑（旧口径按北京日期剔，午夜后会漏，
-        2026-11-26 对抗审查挖出）；换日窗/周末一过，定型的那根立刻进参数。
+    today=None 按三市场时钟实时判定（us_session，now 可注入测试，market
+    决定用哪套时段）：
+      · 日K —— 只剔**会话还在跑**的那根（会话归属日的那根）；收盘后 /
+        盘前 / 夜盘 / 周末一律不剔，最后一根已定型立刻进参数。
+        美股用美东交易日归属，A股/港股用北京交易日归属。
       · 周K/月K —— 剔「包含当前（或下一会话）日」的那个周期：周期没走完
-        一直不算它；周末上一根周K已定型，不再误剔（旧口径周六也剔）。
+        一直不算它；周末上一根周K已定型，不再误剔。
     只在「最后一根确实还在跑」时才丢，不会误伤历史数据。从末尾**连续**剔：
     万一日K里出现重复日期，只剔一根会漏掉一根「还在跑」的，参数就不再是
     定型口径了。判不出宁可留着，不要瞎剔。
@@ -134,7 +135,7 @@ def drop_running(series, period, today=None, now=None):
         anchor = _as_date(today)
     else:
         import us_session as us
-        anchor = us.anchor_date(now)
+        anchor = us.anchor_date(now, market)
         if anchor is None:                # 时钟判不出 → 回退旧口径
             anchor = _as_date(datetime.date.today())
             pinned = True
@@ -143,14 +144,9 @@ def drop_running(series, period, today=None, now=None):
     i = len(seq)
     if not pinned and period == "日K":
         import us_session as us
-        if not us.is_open(now):
-            return seq                    # 会话已收：最后一根已定型
-        # 主口径：会话归属日的那根在跑（23/5 换日规则）
+        if not us.is_open(now, market):
+            return seq                    # 收盘/盘前/夜盘：最后一根已定型
         while i > 0 and _as_date(seq[i - 1].get("date")) == anchor:
-            i -= 1
-        # 兜底：上游若按「打印日」把 21:00–午夜的成交并进当天那根
-        if (i == len(seq) and seq
-                and _as_date(seq[-1].get("date")) == us.et_date(now)):
             i -= 1
         return seq[:i]
     while i > 0 and covers(seq[i - 1].get("date"), period, anchor):
@@ -227,17 +223,18 @@ def compute(bars):
     return res
 
 
-def compute_period(bars, period, today=None):
+def compute_period(bars, period, today=None, market="us"):
     """先按周期聚合（日K 原样、周K/月K 按自然周/自然月），剔掉还在跑的那根，再算。
 
     这是参数表实际走的入口，比 compute() 多两个键：
         raw_n    聚合后、剔除前的根数
         dropped  剔掉了几根（0 或 1）—— 界面上用它说明「今天这根没算进去」
+    market 决定用哪套盘中时段判「还在跑」（us/hk/cn）。
     """
     import kline as kl
     series = kl.resample(bars, period)
     raw_n = len(series)
-    series = drop_running(series, period, today)
+    series = drop_running(series, period, today, market=market)
     res = compute(series)
     res["period"] = period
     res["raw_n"] = raw_n
@@ -245,7 +242,7 @@ def compute_period(bars, period, today=None):
     return res
 
 
-def compute_all(bars, today=None):
+def compute_all(bars, today=None, market="us"):
     """三个周期一次全算（参数表要的就是这份）。
 
     返回 {"ok","today","date","close","bars","periods","missing","t_profit",
@@ -253,16 +250,17 @@ def compute_all(bars, today=None):
     date/close 取的是**算参数用的最后一根**（公式里的 C0 基准，界面顶上显示的就是它），
     raw_date/raw_close 是拉回来的**最后一根日K**（可能正是今天那根没算进去的）——
     界面拿这两组说清「今天这根没算」。
+    market=us/hk/cn，决定三周期用哪套盘中时段剔运行中K。
     """
     d = (_as_date(today) if today is not None
          else (_as_date(datetime.date.today())))
     try:
         if today is None:
             import us_session as us
-            d = us.anchor_date() or d     # 显示用：正在跑/将跑的会话日
+            d = us.anchor_date(market=market) or d   # 显示用：正在跑/将跑的会话日
     except Exception:
         pass
-    periods = {p: compute_period(bars, p, today) for p in PERIODS}
+    periods = {p: compute_period(bars, p, today, market=market) for p in PERIODS}
     day = periods["日K"]
     last = (bars or [{}])[-1] if bars else {}
     ok = all(periods[p]["n"] >= 20 for p in PERIODS)
