@@ -23,10 +23,11 @@ import tkinter as tk
 import traceback
 
 import config_store as cfgmod
-import autofetch as af             # 每日定点自动拉取的判定（08:30）
+import autofetch as af             # 每日定点自动拉取的判定（09:30）
 import kline as kl
 import params as pm
 import quotes as qs
+import us_session as sess          # 三市场交易时段（us/hk/cn）
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 DATA = os.path.join(HERE, "data")
@@ -1797,7 +1798,7 @@ class App:
                     ok, bars, err, src = kl.daily(code, force=force)
                     self.kline_pull_at[u] = kl.pull_time(code)
                     if ok:
-                        snap = pm.compute_all(bars)
+                        snap = pm.compute_all(bars, market=sess.market_of(code))
                         snap["src"] = src
                         snap["stamp"] = time.time()
                         snaps[u] = snap
@@ -1839,7 +1840,7 @@ class App:
                 self.stop.wait(0.2)
 
     def _auto_tick(self, now=None):
-        """每日定点自动拉取日K 的调度（默认 09:30，北京；23/5 制见 autofetch）。每帧问一句。"""
+        """每日定点自动拉取日K 的调度（默认 09:30，北京；各市场收盘口径见 autofetch）。每帧问一句。"""
         opt = self.cfg.get("auto_fetch") or {}
         if not opt.get("enabled", True):
             return
@@ -1849,7 +1850,8 @@ class App:
         for st in self.stocks():
             u = self.u_of(st)
             due, _why = af.needs_fetch(now, self.kline_pull_at.get(u), hhmm,
-                                       self._auto_try_kline, retry_min)
+                                       self._auto_try_kline, retry_min,
+                                       market=sess.market_of(st["code"]))
             if due:
                 self._auto_try_kline = now
                 self.params_evt.set()          # 参数线程 force 重拉日K + 重算
