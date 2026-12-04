@@ -170,18 +170,19 @@ final class KlineRepo {
         return c == null ? null : c.optString("updated", "");
     }
 
-    /** 缓存是否新鲜：拉取时刻晚于最近一次换日定型点 */
-    private boolean cacheFresh(JSONObject c) {
+    /** 缓存是否新鲜：拉取时刻晚于该市场最近一次收盘定型点 */
+    private boolean cacheFresh(JSONObject c, int mkt) {
         String up = c.optString("updated", "");
         if (up.length() < 19) return false;
-        return up.compareTo(UsSession.lastBarClose()) >= 0;
+        return up.compareTo(UsSession.lastBarClose(mkt)) >= 0;
     }
 
     /** 日K统一入口。返回 {ok, bars, err, src} */
     public Object[] daily(String tcode, boolean force, int timeoutMs) {
+        int mkt = UsSession.marketIdx(tcode);
         if (!force) {
             JSONObject c = loadCache(tcode);
-            if (c != null && cacheFresh(c)) {
+            if (c != null && cacheFresh(c, mkt)) {
                 return new Object[]{true, parseBars(c.optJSONArray("bars")), "", "cache"};
             }
         }
