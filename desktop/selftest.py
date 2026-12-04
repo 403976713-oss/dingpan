@@ -119,14 +119,15 @@ def params_section(cfg):
 
 
 def us_session_section():
-    """23/5 交易时钟 + 剔运行K线 + 缓存新鲜度（2026-11-26 按纳斯达克公告改口径）。
+    """三市场时段时钟 + 剔运行K线 + 缓存新鲜度（2026-12-04 用户定调传统口径）。
 
-    钉住四个要害：
-      ① 会话归属日按「21:00–午夜成交计入次日」推（美东 21:00 的会话 = 次日）；
-      ② 北京午夜~清晨的盘中K（旧口径漏剔的孔）现在照剔；换日窗一过定型K
-         立刻进参数；
-      ③ 周末上一根周K已定型，不再被误剔（旧口径周六也剔）；
-      ④ 上线前（< 2026-12-06）走旧制会话窗，口径不跳变。
+    美股回归常规盘中 9:30–16:00 美东（夏令北京 21:30–04:00、冬令
+    22:30–05:00），不再用 23/5 换日；A股北京 9:30–15:00、港股 9:30–16:00。
+    盘前/盘后/夜盘没有日K，一律不算盘中。钉住四个要害：
+      ① 三市场会话归属日 / 锚点（含美股夏令时与 A股/港股）；
+      ② 盘中剔运行K；收盘后/夜盘不剔；A股/港股按各自收盘时刻；
+      ③ 周末上一根周K已定型，不再误剔；盘中照剔；
+      ④ 缓存新鲜度 = 拉取晚于各市场收盘定型点。
     """
     import datetime as dt
     import us_session as us
@@ -135,113 +136,134 @@ def us_session_section():
     def B(y, m, d, H, M=0):
         return dt.datetime(y, m, d, H, M)
 
-    # ① 会话归属日 / 锚点
+    # ① 美股：冬令 12-10，美东 9:30=北京22:30、16:00=北京次日05:00
     for t, exp_s, exp_a in [
-        (B(2026, 12, 10, 11, 0), dt.date(2026, 12, 10), dt.date(2026, 12, 10)),
-        (B(2026, 12, 11, 2, 0), dt.date(2026, 12, 10), dt.date(2026, 12, 10)),
-        (B(2026, 12, 11, 9, 30), None, dt.date(2026, 12, 11)),
-        (B(2026, 12, 12, 12, 0), None, dt.date(2026, 12, 14)),
-        (B(2026, 12, 14, 11, 30), dt.date(2026, 12, 14), dt.date(2026, 12, 14)),
-        (B(2027, 7, 15, 11, 0), dt.date(2027, 7, 15), dt.date(2027, 7, 15)),
-        (B(2026, 11, 27, 1, 0), dt.date(2026, 11, 26), dt.date(2026, 11, 26)),
+        (B(2026, 12, 10, 23, 0), dt.date(2026, 12, 10), dt.date(2026, 12, 10)),  # 北京23:00=ET10:00盘中
+        (B(2026, 12, 11, 2, 0), dt.date(2026, 12, 10), dt.date(2026, 12, 10)),   # 北京02:00=ET13:00盘中
+        (B(2026, 12, 11, 5, 0), None, dt.date(2026, 12, 11)),                    # ET16:00收盘
+        (B(2026, 12, 11, 9, 30), None, dt.date(2026, 12, 11)),                   # 盘后（无夜盘K）
+        (B(2026, 12, 12, 12, 0), None, dt.date(2026, 12, 14)),                   # 周末
+        (B(2026, 12, 14, 11, 30), None, dt.date(2026, 12, 14)),                  # 北京周一=ET周日夜
+        (B(2027, 7, 15, 11, 0), None, dt.date(2027, 7, 15)),                     # 夏令ET23:00盘后
+        (B(2027, 7, 15, 22, 0), dt.date(2027, 7, 15), dt.date(2027, 7, 15)),      # 夏令ET10:00盘中
+        (B(2026, 11, 27, 1, 0), dt.date(2026, 11, 26), dt.date(2026, 11, 26)),    # 冬令ET12:00盘中
     ]:
         assert us.session_date(t) == exp_s and us.anchor_date(t) == exp_a, \
-            f"us_session {t}: session={us.session_date(t)} anchor={us.anchor_date(t)} 期望 {exp_s}/{exp_a}"
-    assert us.last_bar_close(B(2026, 12, 11, 12, 0)) == B(2026, 12, 11, 9, 0), \
-        "冬令换日定型点应是北京 09:00"
-    assert us.last_bar_close(B(2027, 7, 15, 8, 30)) == B(2027, 7, 15, 8, 0), \
-        "夏令换日定型点应是北京 08:00"
+            f"us {t}: session={us.session_date(t)} anchor={us.anchor_date(t)} 期望 {exp_s}/{exp_a}"
+    # 美股定型点 = 美东16:00收盘：冬令北京05:00、夏令北京04:00
+    assert us.last_bar_close(B(2026, 12, 11, 12, 0)) == B(2026, 12, 11, 5, 0), \
+        "冬令美股收盘定型应是北京 05:00"
+    assert us.last_bar_close(B(2027, 7, 15, 8, 30)) == B(2027, 7, 15, 4, 0), \
+        "夏令美股收盘定型应是北京 04:00"
     assert us.last_bar_close(B(2026, 11, 27, 6, 30)) == B(2026, 11, 27, 5, 0), \
-        "上线前定型点应是美东 16:00（北京 05:00）"
+        "冬令美股收盘定型应是北京 05:00"
+    # ①b A股 / 港股：北京墙钟
+    assert us.session_date(B(2026, 12, 10, 10, 0), "cn") == dt.date(2026, 12, 10)
+    assert us.is_open(B(2026, 12, 10, 15, 0), "cn") is False       # A股15:00收盘
+    assert us.last_bar_close(B(2026, 12, 10, 15, 30), "cn") == B(2026, 12, 10, 15, 0)
+    assert us.session_date(B(2026, 12, 10, 15, 30), "hk") == dt.date(2026, 12, 10)
+    assert us.is_open(B(2026, 12, 10, 16, 0), "hk") is False       # 港股16:00收盘
+    assert us.last_bar_close(B(2026, 12, 10, 16, 30), "hk") == B(2026, 12, 10, 16, 0)
+    assert [us.market_of(c) for c in ("usGOOG.OQ", "hk01810", "sh600000", "sz000001")] \
+        == ["us", "hk", "cn", "cn"]
 
-    # ② 日K剔运行中：北京午夜后的孔、换日窗定型
+    # ② 日K剔运行中
     def bars(*dates):
         return [{"date": d, "close": 1.0} for d in dates]
-    # ET Dec10 13:00 盘中（北京 Dec11 02:00）—— 旧口径漏剔的孔
-    got = pm.drop_running(bars("2026-12-08", "2026-12-09", "2026-12-10"),
-                          "日K", now=B(2026, 12, 11, 2, 0))
+    three = bars("2026-12-08", "2026-12-09", "2026-12-10")
+    got = pm.drop_running(three, "日K", now=B(2026, 12, 11, 2, 0))     # ET盘中
     assert [b["date"] for b in got] == ["2026-12-08", "2026-12-09"], \
-        f"北京午夜后盘中K没剔掉：{[b['date'] for b in got]}"
-    # ET Dec10 20:30 换日窗：Dec10 的K已定型，立刻进参数
-    got = pm.drop_running(bars("2026-12-08", "2026-12-09", "2026-12-10"),
-                          "日K", now=B(2026, 12, 11, 9, 30))
+        f"盘中K没剔掉：{[b['date'] for b in got]}"
+    got = pm.drop_running(three, "日K", now=B(2026, 12, 11, 9, 30))    # ET盘后
     assert [b["date"] for b in got] == ["2026-12-08", "2026-12-09", "2026-12-10"], \
-        f"换日窗里定型K被误剔：{[b['date'] for b in got]}"
-    # ET Dec9 22:00 夜盘（北京 Dec10 11:00）：会话日=Dec10，Dec9 已定型
-    got = pm.drop_running(bars("2026-12-08", "2026-12-09", "2026-12-10"),
-                          "日K", now=B(2026, 12, 10, 11, 0))
-    assert [b["date"] for b in got] == ["2026-12-08", "2026-12-09"], \
-        f"夜盘会话归属日剔错：{[b['date'] for b in got]}"
+        f"收盘后定型K被误剔：{[b['date'] for b in got]}"
+    got = pm.drop_running(three, "日K", now=B(2026, 12, 10, 11, 0))    # ET夜盘（无K）
+    assert [b["date"] for b in got] == ["2026-12-08", "2026-12-09", "2026-12-10"], \
+        f"夜盘不该剔：{[b['date'] for b in got]}"
+    # A股 10:00 剔 / 16:00 不剔；港股 15:30 剔 / 16:30 不剔
+    a = bars("2026-12-08", "2026-12-09", "2026-12-10")
+    assert len(pm.drop_running(a, "日K", now=B(2026, 12, 10, 10, 0), market="cn")) == 2
+    assert len(pm.drop_running(a, "日K", now=B(2026, 12, 10, 16, 0), market="cn")) == 3
+    h = bars("2026-12-08", "2026-12-09", "2026-12-10")
+    assert len(pm.drop_running(h, "日K", now=B(2026, 12, 10, 15, 30), market="hk")) == 2
+    assert len(pm.drop_running(h, "日K", now=B(2026, 12, 10, 16, 30), market="hk")) == 3
 
-    # ③ 周K：周末定型的本周K不再误剔；盘中照剔
+    # ③ 周K：周末定型不误剔；盘中照剔
     wk = bars("2026-11-30", "2026-12-07")     # 两周（周一为桶）
-    got = pm.drop_running(wk, "周K", now=B(2026, 12, 12, 12, 0))   # 周六
+    got = pm.drop_running(wk, "周K", now=B(2026, 12, 12, 12, 0), market="cn")  # 周六
     assert [b["date"] for b in got] == ["2026-11-30", "2026-12-07"], \
         f"周六不该误剔刚定型的周K：{[b['date'] for b in got]}"
-    got = pm.drop_running(wk, "周K", now=B(2026, 12, 10, 11, 0))   # 周四会话中
+    got = pm.drop_running(wk, "周K", now=B(2026, 12, 10, 11, 0), market="cn")  # 周四盘中
     assert [b["date"] for b in got] == ["2026-11-30"], \
         f"本周还在跑就该剔：{[b['date'] for b in got]}"
 
-    # 钉住 today 的旧口径不受影响（测试/显式口径）
-    got = pm.drop_running(bars("2026-12-08", "2026-12-09", "2026-12-10"),
-                          "日K", today=dt.date(2026, 12, 10))
+    # 钉住 today 的旧口径不受影响
+    got = pm.drop_running(three, "日K", today=dt.date(2026, 12, 10))
     assert [b["date"] for b in got] == ["2026-12-08", "2026-12-09"]
-    got = pm.drop_running(bars("2026-12-08", "2026-12-09", "2026-12-10"),
-                          "日K", today=dt.date(2026, 12, 11))
+    got = pm.drop_running(three, "日K", today=dt.date(2026, 12, 11))
     assert len(got) == 3
 
-    # ④ 缓存新鲜度 = 拉取晚于换日定型点
+    # ④ 缓存新鲜度 = 拉取晚于各市场收盘定型点
     c = {"updated": "2026-12-10 09:20:00", "bars": [1]}
     assert kl.cache_fresh(c, B(2026, 12, 10, 12, 0)) is True
     assert kl.cache_fresh(c, B(2026, 12, 11, 9, 30)) is False, \
-        "换日后 09:20 的缓存不该算新鲜"
+        "12-10 09:20 的缓存到次日不该算新鲜"
+    a_c = {"updated": "2026-12-10 15:10:00", "bars": [1]}
+    assert kl.cache_fresh(a_c, B(2026, 12, 10, 16, 0), market="cn") is True
+    assert kl.cache_fresh(a_c, B(2026, 12, 10, 16, 0), market="hk") is False, \
+        "港股15:10拉的在16:00收盘前，不该算新鲜"
     assert kl.cache_fresh({"updated": "坏", "bars": [1]}, B(2026, 12, 10, 12)) is False
-    print("  23/5 交易时钟 + 剔运行K + 缓存新鲜度：通过")
+    print("  三市场时段时钟 + 剔运行K + 缓存新鲜度：通过")
 
 
 def autofetch_section():
     """每日定点自动拉取（默认 09:30）的判定 + 配置规整回归。纯合成，不联网不开窗。
 
     重点盯三处（对抗审查挖出来的坑）：
-      ① 判据必须是「**换日定型点之后**拉过没有」（23/5 制：美东 20:00 换日
-         定型 = 北京 09:00 冬 / 08:00 夏）—— 换日前拉的算「没更新」，
-         否则定型后的那根一整天不重拉；
-      ② 北京午夜~清晨的盘中K没定型，拉过也不许算「已更新」（旧口径按
-         「今天拉过」被骗）；反之换日后拉过，整夜不再撞网络；
+      ① 判据必须是「**收盘定型点之后**拉过没有」（2026-12-04 三市场常规
+         时段：美股美东 16:00 收盘 = 北京 05:00 冬 / 04:00 夏；A股 15:00、
+         港股 16:00 北京）—— 定型前拉的算「没更新」；
+      ② 北京午夜~清晨的美股盘中K没定型，拉过也不许算「已更新」（旧口径按
+         「今天拉过」被骗）；反之收盘后拉过，整夜不再撞网络；
       ③ config 的字典值要按类型收 —— 旧实现只放行 str/None，固定键字典
          （auto_fetch）的数字布尔会被静默吃回默认值。
     """
     import datetime as dt
     import autofetch as af
 
-    # 冬令（EST）：换日定型 = 北京 09:00。基准时刻 2026-12-10（周四）
+    # 冬令（EST）：美股收盘定型 = 北京 05:00。基准时刻 2026-12-10（周四）
     now = dt.datetime(2026, 12, 10, 9, 35)          # 刚过默认 09:30
     assert af.needs_fetch(now, dt.datetime(2026, 12, 9, 22, 0))[0] is True, \
-        "换日前拉的（昨天 22:00）却算已更新"
+        "收盘定型前拉的（昨天 22:00）却算已更新"
     assert af.needs_fetch(now, dt.datetime(2026, 12, 10, 9, 20))[0] is False, \
-        "换日后已拉过还要再拉"
+        "定型后已拉过还要再拉"
     assert af.needs_fetch(dt.datetime(2026, 12, 10, 8, 0), None)[0] is False, \
         "没到点就动手"
     assert af.needs_fetch(now, None)[0] is True, "从没拉过却不拉"
-    # 北京午夜的盘中K没定型：拉过也不算已更新——但到点前（09:30 前）不动网络
+    # 北京午夜的美股盘中K没定型：拉过也不算已更新——但到点前（09:30 前）不动网络
     assert af.needs_fetch(dt.datetime(2026, 12, 11, 1, 0),
                           dt.datetime(2026, 12, 10, 9, 35))[0] is False, \
         "午夜盘中不该撞网络（未到点）"
     assert af.is_fresh_at(dt.datetime(2026, 12, 10, 9, 35),
                           dt.datetime(2026, 12, 11, 1, 0)) is True, \
-        "换日后拉过就算已更新——整夜不许反复重拉（23/5 关键回归）"
+        "收盘后拉过就算已更新——整夜不许反复重拉"
     assert af.is_fresh_at(dt.datetime(2026, 12, 9, 22, 0),
                           dt.datetime(2026, 12, 10, 9, 35)) is False, \
-        "换日前拉的不许算已更新"
-    assert af.is_fresh_at(dt.datetime(2026, 12, 10, 8, 50),
+        "收盘定型前拉的不许算已更新"
+    assert af.is_fresh_at(dt.datetime(2026, 12, 10, 4, 50),
                           dt.datetime(2026, 12, 10, 9, 35)) is False, \
-        "定型点（09:00）之前拉的不许算已更新"
+        "定型点（北京 05:00）之前拉的不许算已更新"
     assert af.is_fresh_at(None, now) is False
-    # 夏令（EDT）：换日定型 = 北京 08:00 —— DST 推算钉住
-    assert af.is_fresh_at(dt.datetime(2027, 7, 15, 8, 5),
+    # 夏令（EDT）：美股收盘定型 = 北京 04:00 —— DST 推算钉住
+    assert af.is_fresh_at(dt.datetime(2027, 7, 15, 4, 5),
                           dt.datetime(2027, 7, 15, 8, 30)) is True
-    assert af.is_fresh_at(dt.datetime(2027, 7, 14, 22, 0),
+    assert af.is_fresh_at(dt.datetime(2027, 7, 15, 3, 50),
                           dt.datetime(2027, 7, 15, 8, 30)) is False
+    # A股 15:00 / 港股 16:00 收盘
+    assert af.is_fresh_at(dt.datetime(2026, 12, 10, 15, 5),
+                          dt.datetime(2026, 12, 10, 16, 0), market="cn") is True
+    assert af.is_fresh_at(dt.datetime(2026, 12, 10, 15, 5),
+                          dt.datetime(2026, 12, 10, 16, 0), market="hk") is False
     # 失败退避：刚试过就别再撞网络，过了 retry_min 再来
     assert af.needs_fetch(now, None,
                           last_try=dt.datetime(2026, 12, 10, 9, 33),
