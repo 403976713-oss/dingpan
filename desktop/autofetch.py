@@ -4,21 +4,21 @@
 用户需求（2026-10-20）：「每天 8 点 30，如果没有更新数据，应用自动去拉取数据」。
 
 第一性原理 —— 这类数据只有一个要害属性：**时效**。判据不能是「今天拉过没有」，
-要问「**换日定型点之后拉过没有**」（2026-11-26 按纳斯达克 23/5 制改口径）：
+要问「**收盘定型点之后拉过没有**」（2026-12-04 改三市场常规盘中口径）：
 
-  · 23/5 制（2026-12-06 上线）：日K在美东 20:00 收盘换日时定型 = 北京
-    08:00–09:00（随夏令时浮动）。换日后拉一次，缓存就有全部定型K。
-  · 旧口径「今天到点之后拉过」在 23/5 下会被骗：一个北京日横跨两个美东
-    交易日，北京午夜后拉到的是**没定型**的盘中K，却算「今天更新过」，
-    换日后的定型K反而一整天不重拉。
+  · 日K在各市场收盘时定型（A股北京 15:00、港股 16:00、美股美东 16:00
+    = 北京夏令 04:00 / 冬令 05:00，见 us_session.last_bar_close）。
+  · 旧口径「今天到点之后拉过」在美股会被骗：一个北京日横跨两个美东交易日，
+    北京午夜后拉到的是**没定型**的盘中K，却算「今天更新过」，定型后的
+    收盘K反而一整天不重拉。
 
 所以规则三条：
-  · 到点（默认 09:30，必须晚于换日窗 08:00–09:00）之前不动网络；
-  · 换日定型点之后拉过 → 「已更新」；没拉过 → 拉一次；
+  · 到点（默认 09:30，北京）之前不动网络；
+  · 定型点之后拉过 → 「已更新」；没拉过 → 拉一次；
   · 拉失败过 → 隔几分钟再试（retry_min），不许每一帧撞一次网络。
 """
 
-CHECKPOINT_DEFAULT = "09:30"      # 每天几点拉（北京；须晚于换日窗 08:00–09:00）
+CHECKPOINT_DEFAULT = "09:30"      # 每天几点拉（北京；各市场收盘定型都早于此时刻）
 
 
 def parse_hhmm(s, default=None):
@@ -46,27 +46,28 @@ def checkpoint_dt(now, hhmm=CHECKPOINT_DEFAULT):
     return now.replace(hour=h, minute=m, second=0, microsecond=0)
 
 
-def is_fresh_at(last_pull, now=None):
-    """最后一次拉取算不算「已更新」：必须晚于**最近一次换日定型点**
-    （美东 20:00 收盘换日；上线前 16:00，见 us_session.last_bar_close）。
+def is_fresh_at(last_pull, now=None, market="us"):
+    """最后一次拉取算不算「已更新」：必须晚于**最近一次收盘定型点**
+    （各市场而异，见 us_session.last_bar_close）。
 
     last_pull=None（从没拉过 / 找不到拉取时刻）→ 不新鲜。
+    market=us/hk/cn 决定用哪套收盘时刻。
     """
     if not last_pull:
         return False
     import us_session
-    return last_pull >= us_session.last_bar_close(now)
+    return last_pull >= us_session.last_bar_close(now, market)
 
 
 def needs_fetch(now, last_pull=None, hhmm=CHECKPOINT_DEFAULT,
-                last_try=None, retry_min=5.0):
+                last_try=None, retry_min=5.0, market="us"):
     """现在要不要自动拉取。返回 (要不要拉, 原因)。
 
     原因 ∈ {"未到点", "已更新", "退避", "未更新"} —— 测试和日志都看这个。
     """
     if now < checkpoint_dt(now, hhmm):
         return False, "未到点"
-    if is_fresh_at(last_pull, now):
+    if is_fresh_at(last_pull, now, market):
         return False, "已更新"
     try:
         back = float(retry_min or 0) * 60.0
