@@ -1,0 +1,49 @@
+plugins {
+    id 'com.android.application'
+}
+
+// 签名凭据从根目录 keystore.properties 读取（该文件不提交）。
+// 若不存在则回退到 Android 默认 debug 签名保证任何人都能直接编译安装。
+def keystoreProps = new Properties()
+def keystoreFile = rootProject.file('keystore.properties')
+def hasReleaseKeystore = keystoreFile.exists()
+if (hasReleaseKeystore) {
+    keystoreFile.withInputStream { keystoreProps.load(it) }
+}
+
+android {
+    namespace 'com.workbuddy.stockmon'
+    compileSdk 34
+
+    defaultConfig {
+        applicationId "com.workbuddy.stockmon"
+        minSdk 24
+        targetSdk 33
+        versionCode 13
+        versionName "0.13"
+    }
+
+    signingConfigs {
+        release {
+            if (hasReleaseKeystore) {
+                storeFile rootProject.file(keystoreProps.getProperty('storeFile', 'app/keystore.jks'))
+                storePassword keystoreProps.getProperty('storePassword', '')
+                keyAlias keystoreProps.getProperty('keyAlias', '')
+                keyPassword keystoreProps.getProperty('keyPassword', '')
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            signingConfig hasReleaseKeystore ? signingConfigs.release : signingConfigs.debug
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}

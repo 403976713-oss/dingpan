@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">盯盘</string>
+    <string name="channel_name">盯盘服务</string>
+    <string name="channel_description">后台刷新行情与贴价提醒</string>
+</resources>
